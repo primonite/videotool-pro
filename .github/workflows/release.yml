@@ -1,0 +1,51 @@
+name: Build Windows Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build release executable
+        shell: pwsh
+        run: cargo build --release --locked
+
+      - name: Package zip archive with FFmpegBin
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+          Copy-Item "target\release\videotool-pro.exe" "dist\videotool-pro.exe"
+          if (Test-Path "README.md") { Copy-Item "README.md" "dist\README.md" }
+
+          # Download latest FFmpegBin Windows x64 archive
+          $release = Invoke-RestMethod "https://api.github.com/repos/Tyrrrz/FFmpegBin/releases/latest"
+          $asset = $release.assets | Where-Object { $_.name -eq "ffmpeg-windows-x64.zip" }
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "ffmpeg-bin.zip"
+          Expand-Archive -Path "ffmpeg-bin.zip" -DestinationPath "ffmpeg-extracted" -Force
+
+          # Copy ffmpeg.exe (and ffprobe.exe if present) into dist/
+          Get-ChildItem -Path "ffmpeg-extracted" -Filter "*.exe" -Recurse | Copy-Item -Destination "dist\"
+
+          Compress-Archive -Path "dist\*" -DestinationPath "videotool-pro-${tag}-windows-x64.zip" -Force
+
+
+      - name: Upload release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          files: videotool-pro-*.zip

@@ -36,6 +36,18 @@ struct AudioTrack {
     enabled: bool,
 }
 
+fn tool_path(binary_name: &str) -> PathBuf {
+    if let Ok(exe_path) = env::current_exe() {
+        if let Some(exe_dir) = exe_path.parent() {
+            let local = exe_dir.join(binary_name);
+            if local.exists() {
+                return local;
+            }
+        }
+    }
+    PathBuf::from(binary_name)
+}
+
 struct AppState {
     input_path: Option<PathBuf>,
     audio_tracks: Vec<AudioTrack>,
@@ -123,7 +135,8 @@ impl AppState {
         self.status = "Processing...".to_string();
 
         thread::spawn(move || {
-            let mut cmd = Command::new("ffmpeg");
+            let ffmpeg_bin = tool_path("ffmpeg.exe");
+            let mut cmd = Command::new(ffmpeg_bin);
             cmd.creation_flags(CREATE_NO_WINDOW).arg("-y");
 
             if !compress && !start.is_empty() {
@@ -188,7 +201,8 @@ impl AppState {
 }
 
 fn probe_audio_tracks(path: &Path) -> Result<Vec<AudioTrack>, String> {
-    let out = Command::new("ffprobe")
+    let ffprobe_bin = tool_path("ffprobe.exe");
+    let out = Command::new(ffprobe_bin)
         .creation_flags(CREATE_NO_WINDOW)
         .args([
             "-v",
