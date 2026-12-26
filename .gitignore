@@ -1,6 +1,6 @@
 /target
 *.exe
 *.dll
-ffmpeg.exe
-ffprobe.exe
-/target
+/dist
+/bin
+
