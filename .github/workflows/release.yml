@@ -28,7 +28,7 @@ jobs:
       - name: Stage FFmpeg binaries
         shell: pwsh
         run: |
-          $version = "<PINNED_TAG>"
+          $version = "9.1"
           $url = "https://github.com/Tyrrrz/FFmpegBin/releases/download/$version/ffmpeg-windows-x64.zip"
           $zipPath = "$env:RUNNER_TEMP\ffmpeg-bin.zip"
           $extractDir = "$env:RUNNER_TEMP\ffmpeg-extracted"
