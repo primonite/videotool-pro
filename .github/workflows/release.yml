@@ -25,27 +25,50 @@ jobs:
         shell: pwsh
         run: cargo build --release --locked
 
-      - name: Package zip archive with FFmpegBin
+      - name: Stage FFmpeg binaries
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
-          New-Item -ItemType Directory -Path dist -Force | Out-Null
-          Copy-Item "target\release\videotool-pro.exe" "dist\videotool-pro.exe"
-          if (Test-Path "README.md") { Copy-Item "README.md" "dist\README.md" }
+          $version = "<PINNED_TAG>"
+          $url = "https://github.com/Tyrrrz/FFmpegBin/releases/download/$version/ffmpeg-windows-x64.zip"
+          $zipPath = "$env:RUNNER_TEMP\ffmpeg-bin.zip"
+          $extractDir = "$env:RUNNER_TEMP\ffmpeg-extracted"
 
-          # Download latest FFmpegBin Windows x64 archive
-          $release = Invoke-RestMethod "https://api.github.com/repos/Tyrrrz/FFmpegBin/releases/latest"
-          $asset = $release.assets | Where-Object { $_.name -eq "ffmpeg-windows-x64.zip" }
-          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "ffmpeg-bin.zip"
-          Expand-Archive -Path "ffmpeg-bin.zip" -DestinationPath "ffmpeg-extracted" -Force
+          Invoke-WebRequest -Uri $url -OutFile $zipPath
+          Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
 
-          # Copy ffmpeg.exe (and ffprobe.exe if present) into dist/
-          Get-ChildItem -Path "ffmpeg-extracted" -Filter "*.exe" -Recurse | Copy-Item -Destination "dist\"
+          $ffmpegExe = Get-ChildItem -Path $extractDir -Filter "ffmpeg.exe" -Recurse | Select-Object -First 1
+          $ffprobeExe = Get-ChildItem -Path $extractDir -Filter "ffprobe.exe" -Recurse | Select-Object -First 1
 
-          Compress-Archive -Path "dist\*" -DestinationPath "videotool-pro-${tag}-windows-x64.zip" -Force
+          if (-not $ffmpegExe -or -not $ffprobeExe) {
+            throw "Failed to locate ffmpeg.exe or ffprobe.exe in FFmpegBin archive."
+          }
 
+          New-Item -ItemType Directory -Path "bin" -Force | Out-Null
+          Copy-Item -Path $ffmpegExe.FullName -Destination "bin\ffmpeg.exe" -Force
+          Copy-Item -Path $ffprobeExe.FullName -Destination "bin\ffprobe.exe" -Force
 
-      - name: Upload release asset
+          Get-ChildItem -Path "bin"
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+
+      - name: Compile Inno Setup installer
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart("v")
+          $iscc = Get-Command iscc.exe -ErrorAction SilentlyContinue
+          if ($iscc) {
+            $isccPath = $iscc.Source
+          } else {
+            $isccPath = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $isccPath)) {
+            throw "ISCC.exe not found"
+          }
+          & $isccPath "/DMyAppVersion=$version" "installer.iss"
+
+      - name: Upload release installer
         uses: softprops/action-gh-release@v2
         with:
-          files: videotool-pro-*.zip
+          files: dist/VideoToolPro-Setup-*.exe
