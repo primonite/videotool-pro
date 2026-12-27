@@ -2,6 +2,8 @@
 
 An FFmpeg wrapper built using Rust (`eframe`/`egui`) for fast video trimming, audio track mixing/labeling, compression, and `.mp4`.
 
+<img width="462" height="766" alt="VTP_Window" src="https://github.com/user-attachments/assets/90f05ca5-4f0e-48ed-8348-61edae50bfe2" />
+
 ## Features
 
 - **Quick Trimming:** Set optional start and end timestamps (typed as "90" or "1:30").
