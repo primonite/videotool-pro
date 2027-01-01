@@ -1,6 +1,6 @@
 #define MyAppName "VideoTool Pro"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.0.0"
+  #define MyAppVersion "1.1.0"
 #endif
 #define MyAppExeName "videotool-pro.exe"
 #define MyMenuKey "SystemFileAssociations\video\shell\VideoToolPro"

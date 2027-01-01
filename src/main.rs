@@ -38,6 +38,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub export_dir: Option<String>,
     #[serde(default)]
+    pub use_custom_export_dir: bool,
+    #[serde(default)]
     pub custom_prefix: String,
     #[serde(default)]
     pub custom_suffix: String,
@@ -48,6 +50,15 @@ pub struct AppConfig {
     #[serde(default)]
     pub audio_labels: BTreeMap<String, String>,
 }
+
+#[derive(Clone)]
+struct AudioTrack {
+    relative_index: usize,
+    codec: String,
+    enabled: bool,
+    volume: f32, // 1.0 = 100%
+}
+
 
 impl AppConfig {
     pub fn default_path() -> PathBuf {
@@ -148,13 +159,6 @@ struct FfprobeStream {
 struct FfprobeTags {
     language: Option<String>,
     title: Option<String>,
-}
-
-#[derive(Clone)]
-struct AudioTrack {
-    relative_index: usize,
-    codec: String,
-    enabled: bool,
 }
 
 fn tool_path(binary_name: &str) -> PathBuf {
@@ -381,12 +385,14 @@ impl AppState {
     }
 
     fn resolve_export_dir(&self, input: &Path) -> PathBuf {
-        if let Some(dir_str) = self.config.export_dir.as_deref() {
-            let trimmed = dir_str.trim();
-            if !trimmed.is_empty() {
-                let candidate = PathBuf::from(trimmed);
-                if candidate.exists() {
-                    return candidate;
+        if self.config.use_custom_export_dir {
+            if let Some(dir_str) = self.config.export_dir.as_deref() {
+                let trimmed = dir_str.trim();
+                if !trimmed.is_empty() {
+                    let candidate = PathBuf::from(trimmed);
+                    if candidate.exists() {
+                        return candidate;
+                    }
                 }
             }
         }
@@ -396,11 +402,12 @@ impl AppState {
             .to_path_buf()
     }
 
+
     fn run_ffmpeg(&mut self) {
+        
         let Some(input) = self.input_path.clone() else {
             return;
-        };
-
+        };  
         let dir = self.resolve_export_dir(&input);
         let source_stem = input
             .file_stem()
@@ -451,7 +458,7 @@ impl AppState {
         let resolution = self.resolution;
         let fps = self.fps;
         let crf = self.crf;
-        let tracks = self.audio_tracks.clone();
+        let tracks: Vec<AudioTrack> = self.audio_tracks.clone();
         let use_hw = self.config.use_hardware_acceleration;
         let gpu_vendor = self.config.gpu_vendor;
 
@@ -473,11 +480,8 @@ impl AppState {
                 vf_filters.push(format!("fps={fps_val}"));
             }
 
-            let enabled_audio: Vec<usize> = tracks
-                .into_iter()
-                .filter(|t| t.enabled)
-                .map(|t| t.relative_index)
-                .collect();
+            let enabled_audio: Vec<AudioTrack> = tracks.into_iter().filter(|t| t.enabled).collect();
+
 
             let candidate_encoders: Vec<&'static str> = if use_hw {
                 match gpu_vendor {
@@ -514,24 +518,51 @@ impl AppState {
                         cmd.args(["-c:v", "copy"]);
                     }
                 } else if enabled_audio.len() == 1 {
-                    cmd.args(["-map", &format!("0:a:{}", enabled_audio[0])]);
+                    let track = &enabled_audio[0];
+                    cmd.args(["-map", &format!("0:a:{}", track.relative_index)]);
+                    let needs_vol = (track.volume - 1.0).abs() > 0.005;
+
                     if let Some(enc) = encoder {
                         push_video_encoder_args(&mut cmd, enc, crf, &vf_filters);
+                        if needs_vol {
+                            cmd.args(["-af", &format!("volume={:.3}", track.volume)]);
+                        }
                         cmd.args(["-c:a", "aac", "-b:a", "192k"]);
                     } else if convert_to_mp4 {
+                        if needs_vol {
+                            cmd.args(["-af", &format!("volume={:.3}", track.volume)]);
+                        }
                         cmd.args(["-c:a", "aac", "-b:a", "192k"]);
+                    } else if needs_vol {
+                        cmd.args([
+                            "-c:v",
+                            "copy",
+                            "-af",
+                            &format!("volume={:.3}", track.volume),
+                            "-c:a",
+                            "aac",
+                            "-b:a",
+                            "192k",
+                        ]);
                     } else {
                         cmd.args(["-c:v", "copy", "-c:a", "copy"]);
                     }
                 } else {
-                    let inputs: String = enabled_audio
-                        .iter()
-                        .map(|idx| format!("[0:a:{idx}]"))
-                        .collect();
-                    let filter = format!(
-                        "{inputs}amix=inputs={}:duration=first[aout]",
+                    let mut parts: Vec<String> = Vec::with_capacity(enabled_audio.len() + 1);
+                    let mut mix_inputs = String::new();
+                    for (i, track) in enabled_audio.iter().enumerate() {
+                        let pin = format!("a{i}");
+                        parts.push(format!(
+                            "[0:a:{}]volume={:.3}[{pin}]",
+                            track.relative_index, track.volume
+                        ));
+                        mix_inputs.push_str(&format!("[{pin}]"));
+                    }
+                    parts.push(format!(
+                        "{mix_inputs}amix=inputs={}:duration=first:normalize=0,alimiter=limit=0.95[aout]",
                         enabled_audio.len()
-                    );
+                    ));
+                    let filter = parts.join(";");
 
                     cmd.args(["-filter_complex", &filter, "-map", "[aout]"]);
                     if let Some(enc) = encoder {
@@ -541,6 +572,7 @@ impl AppState {
                     }
                     cmd.args(["-c:a", "aac", "-b:a", "192k"]);
                 }
+
 
                 let out = cmd
                     .arg(&output_path)
@@ -634,6 +666,7 @@ fn probe_audio_tracks(path: &Path) -> Result<Vec<AudioTrack>, String> {
                 relative_index: i,
                 codec,
                 enabled: true,
+                volume: 1.0,
             }
         })
         .collect())
@@ -683,8 +716,11 @@ impl eframe::App for AppState {
                         .and_then(|p| p.file_name())
                         .and_then(|n| n.to_str())
                         .unwrap_or("No file selected");
-                    ui.label(label);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add(egui::Label::new(label).truncate());
+                    });
                 });
+
 
                 ui.add_space(4.0);
                 let has_file = self.input_path.is_some();
@@ -760,6 +796,19 @@ impl eframe::App for AppState {
                             &track.codec,
                         );
                         ui.checkbox(&mut track.enabled, label);
+                        ui.add_enabled_ui(track.enabled, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.add_space(18.0);
+                                ui.label("Vol:");
+                                let mut pct = (track.volume * 100.0).round();
+                                if ui
+                                    .add(egui::Slider::new(&mut pct, 0.0..=200.0).suffix("%"))
+                                    .changed()
+                                {
+                                    track.volume = pct / 100.0;
+                                }
+                            });
+                        });
                     }
                 }
 
@@ -803,26 +852,38 @@ impl eframe::App for AppState {
                 ui.add_space(6.0);
                 ui.collapsing("Export Settings", |ui| {
                     ui.checkbox(&mut self.convert_to_mp4, "Convert to .mp4");
+                    if ui
+                        .checkbox(
+                            &mut self.config.use_custom_export_dir,
+                            "Use Custom Export Folder",
+                        )
+                        .changed()
+                    {
+                        if let Err(err) = self.config.save_to_path(&self.config_path) {
+                            self.status = err;
+                        }
+                    }
 
-                    ui.horizontal(|ui| {
-                        if ui.button("Set Export Folder").clicked() {
-                            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                                self.config.export_dir =
-                                    Some(folder.to_string_lossy().into_owned());
-                                match self.config.save_to_path(&self.config_path) {
-                                    Ok(()) => {
-                                        self.status = format!("Export folder: {}", folder.display());
-                                    }
-                                    Err(err) => {
-                                        self.status = err;
+                    if self.config.use_custom_export_dir {
+                        ui.horizontal(|ui| {
+                            if ui.button("Set Export Folder").clicked() {
+                                if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                                    self.config.export_dir = Some(folder.to_string_lossy().into_owned());
+                                    match self.config.save_to_path(&self.config_path) {
+                                        Ok(()) => {
+                                            self.status = format!("Export folder: {}", folder.display());
+                                        }
+                                        Err(err) => {
+                                            self.status = err;
+                                        }
                                     }
                                 }
                             }
-                        }
-                        if let Some(dir) = self.config.export_dir.as_deref() {
-                            ui.add(egui::Label::new(dir).truncate());
-                        }
-                    });
+                            if let Some(dir) = self.config.export_dir.as_deref() {
+                                ui.add(egui::Label::new(dir).truncate());
+                            }
+                        });
+                    }
 
                     let mut prefix_changed = false;
                     ui.horizontal(|ui| {
